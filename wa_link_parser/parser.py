@@ -107,6 +107,18 @@ FORMATS = [
 ]
 
 
+# Invisible characters WhatsApp (mostly iOS) can put before a message's timestamp,
+# e.g. on messages with attachments: directional marks, embeddings, isolates, BOM.
+_INVISIBLE_MARKS = (
+    "\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\ufeff"
+)
+
+
+def _strip_leading_marks(line: str) -> str:
+    """Drop invisible marks at the start of a line so its timestamp can match."""
+    return line.lstrip(_INVISIBLE_MARKS)
+
+
 def _try_parse_timestamp(ts_str: str, fmt: str) -> Optional[datetime]:
     """Try to parse a timestamp string, return None on failure."""
     try:
@@ -121,7 +133,7 @@ def _detect_format(lines: List[str]) -> Optional[ChatFormat]:
     Returns the format that successfully matches the most lines (minimum 1 match).
     """
     # Check up to the first 20 non-empty lines
-    sample = [l for l in lines[:30] if l.strip()]
+    sample = [_strip_leading_marks(l) for l in lines[:30] if l.strip()]
 
     best_format = None
     best_score = 0
@@ -153,8 +165,10 @@ def _parse_with_format(lines: List[str], fmt: ChatFormat) -> List[ParsedMessage]
     messages = []
 
     for line in lines:
+        header = _strip_leading_marks(line)
+
         # Try matching as a regular message (has sender:)
-        msg_match = fmt.message_pattern.match(line)
+        msg_match = fmt.message_pattern.match(header)
         if msg_match:
             ts_str, sender, text = msg_match.group(1), msg_match.group(2), msg_match.group(3)
             timestamp = _try_parse_timestamp(ts_str, fmt.timestamp_format)
@@ -168,7 +182,7 @@ def _parse_with_format(lines: List[str], fmt: ChatFormat) -> List[ParsedMessage]
                 continue
 
         # Try matching as a system message (timestamp but no sender:)
-        sys_match = fmt.system_pattern.match(line)
+        sys_match = fmt.system_pattern.match(header)
         if sys_match:
             ts_str, text = sys_match.group(1), sys_match.group(2)
             timestamp = _try_parse_timestamp(ts_str, fmt.timestamp_format)

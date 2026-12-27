@@ -3,6 +3,8 @@ import tempfile
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 from wa_link_parser.parser import parse_chat_file, _detect_format, FORMATS
 
 
@@ -137,3 +139,46 @@ class TestMultiFormatParsing:
         assert messages[0].is_system
         assert messages[1].sender == "John Smith"
         assert messages[1].timestamp == datetime(2025, 1, 15, 15, 46, 0)
+
+
+class TestInvisibleMarks:
+    """WhatsApp puts invisible marks (e.g. U+200E) before some timestamps."""
+
+    def _parse(self, tmp_path, content):
+        path = tmp_path / "chat.txt"
+        path.write_text(content, encoding="utf-8")
+        return parse_chat_file(str(path))
+
+    @pytest.mark.parametrize("mark", ["\u200e", "\u200f", "\u202a", "\ufeff", "\u200e\u200e"])
+    def test_marked_message_is_not_merged_into_previous(self, tmp_path, mark):
+        messages = self._parse(tmp_path, (
+            "[1/15/25, 3:46:00 PM] Alice: Just started\n"
+            f"{mark}[1/15/25, 3:59:00 PM] Bob: https://example.com/a \u200eimage omitted\n"
+            "[1/15/25, 4:05:00 PM] Alice: Thanks\n"
+        ))
+        assert [m.sender for m in messages] == ["Alice", "Bob", "Alice"]
+        assert messages[0].raw_text == "Just started"
+        assert messages[1].timestamp == datetime(2025, 1, 15, 15, 59)
+        assert "https://example.com/a" in messages[1].raw_text
+
+    def test_marked_message_in_no_bracket_format(self, tmp_path):
+        messages = self._parse(tmp_path, (
+            "20/10/2025, 14:31 - Alice: Hey\n"
+            "\u200e20/10/2025, 14:32 - Bob: Hi\n"
+        ))
+        assert [m.sender for m in messages] == ["Alice", "Bob"]
+
+    def test_format_detected_when_every_line_is_marked(self, tmp_path):
+        messages = self._parse(tmp_path, (
+            "\u200e[1/15/25, 3:46:00 PM] Alice: Hey\n"
+            "\u200e[1/15/25, 3:47:00 PM] Bob: Hi\n"
+        ))
+        assert [m.sender for m in messages] == ["Alice", "Bob"]
+
+    def test_marked_continuation_line_is_kept_as_is(self, tmp_path):
+        messages = self._parse(tmp_path, (
+            "[1/15/25, 3:46:00 PM] Alice: First line\n"
+            "\u200esecond line\n"
+        ))
+        assert len(messages) == 1
+        assert messages[0].raw_text == "First line\n\u200esecond line"
